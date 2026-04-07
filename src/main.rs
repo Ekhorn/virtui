@@ -1,25 +1,24 @@
-use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode},
-    execute,
-    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
-};
 use ratatui::{
-    Terminal,
-    backend::{Backend, CrosstermBackend},
-    layout::{Constraint, Direction, Layout},
-    style::{Color, Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    DefaultTerminal,
+    crossterm::event::{self, Event, KeyCode, KeyEventKind},
+    layout::{Constraint, Layout},
+    style::{Color, Style, Stylize},
+    text::Line,
+    widgets::{Block, List, ListItem, ListState, Paragraph},
 };
 use std::{error::Error, io, process::Command};
 
-struct Vm {
+enum Action {
+    Select,
+}
+
+struct VM {
     name: String,
     is_running: bool,
 }
 
 struct App {
-    vms: Vec<Vm>,
+    vms: Vec<VM>,
     state: ListState,
 }
 
@@ -37,7 +36,7 @@ impl App {
         app
     }
 
-    fn fetch_vms() -> Vec<Vm> {
+    fn fetch_vms() -> Vec<VM> {
         let mut vms = Vec::new();
 
         // Explicitly target the system URI so we see what virt-manager sees
@@ -59,7 +58,7 @@ impl App {
                         let name = parts[1].to_string();
                         let state = parts[2..].join(" ");
 
-                        vms.push(Vm {
+                        vms.push(VM {
                             name,
                             is_running: state.to_lowercase() == "running",
                         });
@@ -69,7 +68,7 @@ impl App {
             _ => {
                 // If the command fails (e.g. permission denied),
                 // we return an empty list or a "Permission Denied" mock item
-                vms.push(Vm {
+                vms.push(VM {
                     name: "Error: Run with sudo or check libvirt group".to_string(),
                     is_running: false,
                 });
@@ -131,32 +130,21 @@ impl App {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut terminal = ratatui::init();
 
     let mut app = App::new();
-    let res = run_app(&mut terminal, &mut app);
+    let app_result = run_app(&mut terminal, &mut app);
 
-    // Restore terminal state on exit
-    disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
-    terminal.show_cursor()?;
+    ratatui::restore();
 
-    if let Err(err) = res {
-        println!("{:?}", err)
+    if let Err(err) = app_result {
+        eprintln!("{:?}", err)
     }
 
     Ok(())
 }
 
-fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io::Result<()> {
+fn run_app(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     loop {
         terminal.draw(|f| ui(f, app))?;
 
@@ -174,58 +162,45 @@ fn run_app<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> io::Result<
 
 fn ui(f: &mut ratatui::Frame, app: &mut App) {
     // Split the screen into two chunks: the main list and a bottom instructions bar
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(3)].as_ref())
-        .split(f.size());
+    let [main_area, instructions_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(3)]).areas(f.area());
 
     // Build the list items based on the VM state
-    let items: Vec<ListItem> = app
-        .vms
-        .iter()
-        .map(|vm| {
-            let (status_text, status_color) = if vm.is_running {
-                ("  [✓] Running", Color::Green)
-            } else {
-                ("  [ ] Stopped", Color::Red)
-            };
+    let items = app.vms.iter().map(|vm| {
+        let (status_text, status_color) = if vm.is_running {
+            ("  [✓] Running", Color::Green)
+        } else {
+            ("  [ ] Stopped", Color::Red)
+        };
 
-            let line = Line::from(vec![
-                Span::styled(format!("{:<20}", vm.name), Style::default()),
-                Span::styled(
-                    status_text,
-                    Style::default()
-                        .fg(status_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]);
-            ListItem::new(line)
-        })
-        .collect();
+        // OPTIMIZATION 3: The `Stylize` trait
+        let line = Line::from(vec![
+            format!("{:<20}", vm.name).into(),
+            status_text.fg(status_color).bold(),
+        ]);
+
+        ListItem::new(line)
+    });
 
     // Create the Stateful List
     let vms_list = List::new(items)
-        .block(Block::default().title(" virt-tui ").borders(Borders::ALL))
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        )
+        .block(Block::bordered().title(" virt-tui "))
+        .highlight_style(Style::new().bg(Color::DarkGray).bold())
         .highlight_symbol(">> ");
 
     // Render the list using our state object so it knows what is selected
-    f.render_stateful_widget(vms_list, chunks[0], &mut app.state);
+    f.render_stateful_widget(vms_list, main_area, &mut app.state);
 
     // Build and render the instructions
     let instructions = Paragraph::new(Line::from(vec![
-        Span::raw(" Navigate: "),
-        Span::styled("↑/↓ or j/k", Style::default().fg(Color::Yellow)),
-        Span::raw("  |  Toggle Power: "),
-        Span::styled("Space/Enter", Style::default().fg(Color::Yellow)),
-        Span::raw("  |  Quit: "),
-        Span::styled("q/Esc", Style::default().fg(Color::Yellow)),
+        " Navigate: ".into(),
+        "↑/↓ or j/k".yellow(),
+        "  |  Toggle Power: ".into(),
+        "Space/Enter".yellow(),
+        "  |  Quit: ".into(),
+        "q/Esc".yellow(),
     ]))
-    .block(Block::default().borders(Borders::ALL));
+    .block(Block::bordered());
 
-    f.render_widget(instructions, chunks[1]);
+    f.render_widget(instructions, instructions_area);
 }
