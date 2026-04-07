@@ -14,19 +14,19 @@ A TUI for managing `libvirt` virtual machines.
 - `libvirt` and `qemu` are installed.
 - Current is added to the `libvirt` group (or run with `sudo`).
 
-### Installation
-
-#### Running directly
+### Run directly
 
 ```sh
 nix run github:Ekhorn/virtui
 ```
 
+or
+
 ```sh
 nix shell github:Ekhorn/virtui
 ```
 
-#### Adding to flake
+### Add to flake
 
 Add the following input `flake.nix`.
 
