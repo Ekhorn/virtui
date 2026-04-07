@@ -148,13 +148,24 @@ fn run_app(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     loop {
         terminal.draw(|f| ui(f, app))?;
 
-        if let Event::Key(key) = event::read()? {
-            match key.code {
-                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                KeyCode::Down | KeyCode::Char('j') => app.next(),
-                KeyCode::Up | KeyCode::Char('k') => app.previous(),
-                KeyCode::Enter | KeyCode::Char(' ') => app.toggle_selected(),
-                _ => {}
+        let mut action = None;
+        while event::poll(std::time::Duration::from_millis(0))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press {
+                    match key.code {
+                        KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                        KeyCode::Down | KeyCode::Char('j') => app.next(),
+                        KeyCode::Up | KeyCode::Char('k') => app.previous(),
+                        KeyCode::Enter | KeyCode::Char(' ') => action = Some(Action::Select),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if let Some(act) = action {
+            match act {
+                Action::Select => app.toggle_selected(),
             }
         }
     }
